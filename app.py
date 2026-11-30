@@ -405,40 +405,100 @@ with st.sidebar:
 # =====================================================================
 # PAGE: HOME
 # =====================================================================
+def npr_short(amount):
+    """Short amounts the way shopkeepers say them, e.g. 804550 -> 'Rs 8.05 lakh'."""
+    if abs(amount) >= 10_000_000:
+        return f"Rs {amount / 10_000_000:.2f} crore"
+    if abs(amount) >= 100_000:
+        return f"Rs {amount / 100_000:.2f} lakh"
+    return npr(amount)
+
+
+def card(title, nepali, value, note, colour, background, big=True):
+    """A coloured box with a title, a big number and a small note."""
+    size = "34px" if big else "26px"
+    return f"""
+    <div style="background:{background}; border-left:6px solid {colour}; border-radius:14px;
+                padding:16px 20px; margin-bottom:12px;">
+      <div style="font-size:15px; font-weight:600; color:{colour};">{title}
+        <span style="font-weight:400; opacity:0.8;">· {nepali}</span></div>
+      <div style="font-size:{size}; font-weight:700; color:#1f2a24; margin:4px 0;">{value}</div>
+      <div style="font-size:14px; color:#4a554f;">{note}</div>
+    </div>"""
+
+
 def page_home():
+    today = last_day.normalize()
     st.title("HisabKitab")
-    st.write(f"Namaste! 🙏 Here's how your shop is doing in **{last_day:%B %Y}**.")
+    st.markdown(f"#### Namaste! 🙏 &nbsp; Today is **{today:%A, %d %B %Y}**")
     st.write("")
 
-    month_start = last_day.replace(day=1).normalize()
-    month_sales = between(sales, month_start, last_day)["revenue"].sum()
-    month_expenses = between(expenses, month_start, last_day)["amount"].sum()
-    profit = month_sales - month_expenses
-
-    c1, c2, c3 = st.columns(3)
-    c1.metric("💰 Sales this month", npr(month_sales))
-    c2.metric("💸 Expenses this month", npr(month_expenses))
-    c3.metric("📈 Profit this month", npr(profit))
-
-    st.write("")
-    st.subheader("⚠️ Needs your attention")
-    advice = stock_advice(stock_status(last_day)) if has_purchases else []
-    if advice:
-        for line in advice[:4]:
-            st.markdown(line)
-        if len(advice) > 4:
-            st.caption(f"And {len(advice) - 4} more. See the Stock page.")
+    # ----- Today -----
+    st.markdown("### 📅 Today · आज")
+    today_sales = sales[sales["date"] == today]
+    today_spent = expenses[expenses["date"] == today]["amount"].sum()
+    last_30 = between(sales, today - pd.Timedelta(days=30), today - pd.Timedelta(days=1))
+    usual_day = last_30.groupby("date")["revenue"].sum().mean() if len(last_30) else 0
+    sold = today_sales["revenue"].sum()
+    if usual_day:
+        compare = sold / usual_day - 1
+        sales_note = (f"{today_sales['invoice'].nunique()} bills · "
+                      + (f"▲ {compare:.0%} more than a usual day" if compare >= 0.05 else
+                         f"▼ {-compare:.0%} less than a usual day" if compare <= -0.05 else
+                         "about the same as a usual day"))
     else:
-        st.success("Everything looks good. Nothing needs attention right now.")
+        sales_note = f"{today_sales['invoice'].nunique()} bills"
 
+    a, b = st.columns(2)
+    a.markdown(card("💰 Sold today", "आजको बिक्री", npr(sold), sales_note, GREEN, "#E8F4EE"),
+               unsafe_allow_html=True)
+    b.markdown(card("💸 Spent today", "आजको खर्च", npr(today_spent),
+                    "rent, salary, stock, bills and more", RED, "#FBECE8"),
+               unsafe_allow_html=True)
+
+    # ----- This month -----
+    st.markdown(f"### 🗓️ This month · यो महिना &nbsp;<span style='font-size:15px; font-weight:400;'>"
+                f"({today:%B %Y})</span>", unsafe_allow_html=True)
+    month_start = today.replace(day=1)
+    month_sales = between(sales, month_start, today)["revenue"].sum()
+    month_spent = between(expenses, month_start, today)["amount"].sum()
+    profit = month_sales - month_spent
+    c1, c2, c3 = st.columns(3)
+    c1.markdown(card("Sales", "बिक्री", npr_short(month_sales), npr(month_sales), GREEN, "#F1F8F4", big=False),
+                unsafe_allow_html=True)
+    c2.markdown(card("Expenses", "खर्च", npr_short(month_spent), npr(month_spent), RED, "#FCF3F1", big=False),
+                unsafe_allow_html=True)
+    profit_note = "🎉 You made a profit" if profit >= 0 else "⚠️ You spent more than you earned"
+    c3.markdown(card("Profit", "नाफा", npr_short(profit), profit_note, BLUE, "#EEF3F9", big=False),
+                unsafe_allow_html=True)
+
+    # ----- Short alerts -----
+    st.markdown("### ⚠️ Look at this · ध्यान दिनुहोस्")
+    alerts = []
+    if has_purchases:
+        short = {"🔴 Out of stock": "sold out", "🟠 Low: reorder": "running low",
+                 "⚫ Not selling": "not selling", "🔵 Too much stock": "too much stock",
+                 "❔ Check records": "check your records"}
+        inventory = stock_status(today)
+        for product, row in inventory.iterrows():
+            if row["Status"] in short:
+                alerts.append(f"{row['Status'].split()[0]} **{product}**: {short[row['Status']]}")
+    if alerts:
+        for line in alerts[:4]:
+            st.markdown(line)
+        st.button("See all stock →", key="see_all_stock", on_click=go_to, args=("stock",))
+    else:
+        st.success("✅ All good. Nothing needs your attention today.")
+
+    # ----- Big action buttons -----
     st.write("")
-    st.subheader("What would you like to do?")
-    a, b, c = st.columns(3)
-    a.button("➕ Add an expense · खर्च थप्नुहोस्", key="go_expenses", width="stretch",
+    st.markdown("### 👉 What do you want to do? · के गर्ने?")
+    x, y, z = st.columns(3)
+    x.button("➕ Add expense · खर्च थप्नुहोस्", key="go_expenses", width="stretch",
              on_click=go_to, args=("expenses",))
-    b.button("📦 Check my stock · स्टक हेर्नुहोस्", key="go_stock", width="stretch",
+    y.button("📦 Check stock · स्टक हेर्नुहोस्", key="go_stock", width="stretch",
              on_click=go_to, args=("stock",))
-    c.button("🛒 What should I order? · के मगाउने?", key="go_forecast", width="stretch",
+    z.button("🛒 What to order · के मगाउने?", key="go_forecast", width="stretch",
              on_click=go_to, args=("forecast",))
 
 
